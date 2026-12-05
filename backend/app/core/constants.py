@@ -1,4 +1,4 @@
-"""Domain constants and enumerations for LGPSM - Agentic CMS Generator."""
+"""Domain constants, RBAC permissions, and enumerations for LGPSM - Agentic CMS Generator."""
 
 from enum import StrEnum
 
@@ -73,13 +73,92 @@ class PageType(StrEnum):
     CUSTOM = "custom"
 
 
+class CMSPlanStatus(StrEnum):
+    """Phase 3 CMSPlan lifecycle statuses."""
+
+    DRAFT = "draft"
+    VALIDATING = "validating"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CHANGES_REQUESTED = "changes_requested"
+    FAILED = "failed"
+
+
+class CMSGenerationStatus(StrEnum):
+    """Phase 3 CMS generation workflow statuses."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    FAILED = "failed"
+
+
+class ContentPublishStatus(StrEnum):
+    """Draft vs published separation for generated CMS pages and collection items."""
+
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
+
+
 class UserRole(StrEnum):
     """Organization-scoped RBAC roles."""
 
     OWNER = "owner"
     ADMIN = "admin"
+    PUBLISHER = "publisher"
+    EDITOR = "editor"
     MEMBER = "member"
     VIEWER = "viewer"
+
+
+class CMSPermission(StrEnum):
+    """Granular CMS runtime permissions."""
+
+    VIEW_CONTENT = "view_content"
+    CREATE_CONTENT = "create_content"
+    EDIT_CONTENT = "edit_content"
+    DELETE_CONTENT = "delete_content"
+    PUBLISH_CONTENT = "publish_content"
+    MANAGE_MEDIA = "manage_media"
+    MANAGE_USERS = "manage_users"
+    MANAGE_CMS_CONFIG = "manage_cms_config"
+
+
+ROLE_PERMISSIONS: dict[UserRole, frozenset[CMSPermission]] = {
+    UserRole.OWNER: frozenset(CMSPermission),
+    UserRole.ADMIN: frozenset(CMSPermission),
+    UserRole.PUBLISHER: frozenset(
+        {
+            CMSPermission.VIEW_CONTENT,
+            CMSPermission.CREATE_CONTENT,
+            CMSPermission.EDIT_CONTENT,
+            CMSPermission.DELETE_CONTENT,
+            CMSPermission.PUBLISH_CONTENT,
+            CMSPermission.MANAGE_MEDIA,
+        }
+    ),
+    UserRole.EDITOR: frozenset(
+        {
+            CMSPermission.VIEW_CONTENT,
+            CMSPermission.CREATE_CONTENT,
+            CMSPermission.EDIT_CONTENT,
+            CMSPermission.MANAGE_MEDIA,
+        }
+    ),
+    UserRole.MEMBER: frozenset(
+        {
+            CMSPermission.VIEW_CONTENT,
+            CMSPermission.CREATE_CONTENT,
+            CMSPermission.EDIT_CONTENT,
+            CMSPermission.MANAGE_MEDIA,
+        }
+    ),
+    UserRole.VIEWER: frozenset({CMSPermission.VIEW_CONTENT}),
+}
 
 
 class AuditAction(StrEnum):
@@ -99,6 +178,17 @@ class AuditAction(StrEnum):
     ANALYSIS_COMPLETED = "analysis.completed"
     ANALYSIS_FAILED = "analysis.failed"
     ANALYSIS_RETRIED = "analysis.retried"
+    CMS_PLAN_GENERATED = "cms.plan_generated"
+    CMS_PLAN_APPROVED = "cms.plan_approved"
+    CMS_PLAN_REJECTED = "cms.plan_rejected"
+    CMS_GENERATION_COMPLETED = "cms.generation_completed"
+    CMS_PAGE_CREATED = "cms.page_created"
+    CMS_PAGE_UPDATED = "cms.page_updated"
+    CMS_PAGE_PUBLISHED = "cms.page_published"
+    CMS_PAGE_UNPUBLISHED = "cms.page_unpublished"
+    CMS_PAGE_RESTORED = "cms.page_restored"
+    CMS_COLLECTION_ITEM_MUTATED = "cms.collection_item_mutated"
+    CMS_GITHUB_APPLIED = "cms.github_applied"
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_DECISION = "approval.decision"
     SSRF_BLOCKED = "security.ssrf_blocked"
@@ -107,7 +197,7 @@ class AuditAction(StrEnum):
 
 
 class CollectionName(StrEnum):
-    """All MongoDB Atlas collections across Phase 1, Phase 2, and future phases."""
+    """All MongoDB Atlas collections across Phases 1, 2, and 3."""
 
     USERS = "users"
     ORGANIZATIONS = "organizations"
@@ -121,6 +211,12 @@ class CollectionName(StrEnum):
     REPOSITORY_ANALYSES = "repository_analyses"
     ANALYSIS_ARTIFACTS = "analysis_artifacts"
     CMS_PLANS = "cms_plans"
+    CMS_PAGES = "cms_pages"
+    CMS_PAGE_VERSIONS = "cms_page_versions"
+    CMS_COLLECTION_ITEMS = "cms_collection_items"
+    CMS_MEDIA = "cms_media"
+    CMS_SETTINGS = "cms_settings"
+    CMS_GENERATION_RUNS = "cms_generation_runs"
     APPROVALS = "approvals"
     EXECUTION_LOGS = "execution_logs"
     AUDIT_LOGS = "audit_logs"
@@ -146,10 +242,21 @@ PHASE_2_COLLECTIONS: tuple[CollectionName, ...] = (
     CollectionName.ANALYSIS_ARTIFACTS,
 )
 
-# Active collections initialized at startup (cms_plans remains reserved for Phase 3+).
+PHASE_3_COLLECTIONS: tuple[CollectionName, ...] = (
+    CollectionName.CMS_PLANS,
+    CollectionName.CMS_PAGES,
+    CollectionName.CMS_PAGE_VERSIONS,
+    CollectionName.CMS_COLLECTION_ITEMS,
+    CollectionName.CMS_MEDIA,
+    CollectionName.CMS_SETTINGS,
+    CollectionName.CMS_GENERATION_RUNS,
+)
+
+# Active collections initialized at startup.
 ACTIVE_COLLECTIONS: tuple[CollectionName, ...] = (
     *PHASE_1_COLLECTIONS,
     *PHASE_2_COLLECTIONS,
+    *PHASE_3_COLLECTIONS,
 )
 
 ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})

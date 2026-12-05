@@ -58,8 +58,14 @@ class Settings(BaseSettings):
     frontend_url: str = Field(default="http://localhost:3000")
     backend_url: str = Field(default="http://localhost:8000")
 
-    # Hostinger CDN (Phase 2+ media hosting)
+    # Hostinger CDN (Media Hosting)
     hostinger_cdn_base_url: str = Field(default="")
+    hostinger_cdn_api_endpoint: str = Field(default="")
+    hostinger_cdn_api_key: str = Field(default="", repr=False)
+
+    # Phase 3: CMS Planning & Media Controls
+    cms_max_plan_repairs: int = Field(default=2, ge=0, le=5)
+    cms_media_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
 
     # Rate Limiting
     rate_limit_requests_per_minute: int = Field(default=60, ge=1)

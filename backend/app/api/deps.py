@@ -11,6 +11,8 @@ from app.core.security import rate_limiter
 from app.database.mongodb import MongoDBManager, mongodb_manager
 from app.database.repositories.analysis_repository import AnalysisRepository
 from app.database.repositories.approval_repository import ApprovalRepository
+from app.database.repositories.cms_plan_repository import CMSPlanRepository
+from app.database.repositories.cms_runtime_repository import CMSRuntimeRepository
 from app.database.repositories.project_repository import ProjectRepository
 from app.database.repositories.site_model_repository import SiteModelRepository
 from app.database.repositories.thread_repository import ThreadRepository
@@ -18,6 +20,9 @@ from app.database.repositories.user_repository import UserRepository
 from app.services.agent_service import AgentService
 from app.services.analysis_query_service import AnalysisQueryService
 from app.services.approval_service import ApprovalService
+from app.services.cms_plan_orchestrator import CMSPlanOrchestratorService
+from app.services.cms_runtime_service import CMSRuntimeService
+from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.token_service import TokenService
 
@@ -75,6 +80,49 @@ def get_analysis_query_service(
         analysis_repo=AnalysisRepository(db),
         site_model_repo=SiteModelRepository(db),
         thread_repo=ThreadRepository(db),
+        settings=settings,
+    )
+
+
+def get_media_service(
+    db: MongoDBManager = Depends(get_db_manager),
+    settings: Settings = Depends(get_app_settings),
+) -> MediaService:
+    return MediaService(
+        runtime_repo=CMSRuntimeRepository(db),
+        thread_repo=ThreadRepository(db),
+        settings=settings,
+    )
+
+
+def get_cms_runtime_service(
+    db: MongoDBManager = Depends(get_db_manager),
+    media_service: MediaService = Depends(get_media_service),
+) -> CMSRuntimeService:
+    return CMSRuntimeService(
+        runtime_repo=CMSRuntimeRepository(db),
+        plan_repo=CMSPlanRepository(db),
+        project_repo=ProjectRepository(db),
+        thread_repo=ThreadRepository(db),
+        media_service=media_service,
+    )
+
+
+def get_cms_plan_orchestrator(
+    request: Request,
+    db: MongoDBManager = Depends(get_db_manager),
+    settings: Settings = Depends(get_app_settings),
+) -> CMSPlanOrchestratorService:
+    from app.graph.checkpointer import checkpointer_manager
+
+    override = getattr(request.app.state, "cms_plan_orchestrator", None)
+    if override is not None:
+        return override
+    cp_manager = getattr(request.app.state, "cp_manager", checkpointer_manager)
+    saver = getattr(cp_manager, "_saver", None)
+    return CMSPlanOrchestratorService(
+        db_manager=db,
+        checkpointer=saver,
         settings=settings,
     )
 

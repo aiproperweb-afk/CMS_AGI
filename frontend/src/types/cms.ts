@@ -261,6 +261,178 @@ export interface SiteModel {
   source_evidence: Array<{ source_kind: string; location: string; summary: string }>;
 }
 
+export interface CMSPlanComponentProp {
+  name: string;
+  prop_type: string;
+  puck_field_type: "text" | "textarea" | "number" | "radio" | "select" | "array" | "object";
+  editable: boolean;
+  required: boolean;
+  default_value?: unknown;
+  options?: Array<{ label: string; value: string }>;
+}
+
+export interface CMSPlanComponentSpec {
+  component_id: string;
+  name: string;
+  description: string;
+  puck_component_type: string;
+  props_schema: CMSPlanComponentProp[];
+  editable_fields: string[];
+  locked_fields: string[];
+  default_props: Record<string, unknown>;
+  rendering_implementation_ref: string;
+}
+
+export interface CMSPlanCollectionSpec {
+  collection_name: string;
+  display_name: string;
+  description: string;
+  slug_required: boolean;
+  fields: Array<{
+    name: string;
+    field_type: string;
+    required: boolean;
+    unique?: boolean;
+  }>;
+}
+
+export interface CMSPlan {
+  cms_plan_id: string;
+  project_id: string;
+  project_name: string;
+  organization_id: string;
+  thread_id: string;
+  analysis_id: string;
+  site_model_id: string;
+  plan_version: number;
+  plan_hash: string;
+  status: string;
+  website_url?: string | null;
+  existing_cms_strategy: string;
+  pages: Array<{
+    route: string;
+    title: string;
+    page_type: string;
+    template_name: string;
+    editable_sections_count: number;
+    locked_sections_count: number;
+    dynamic_collections: string[];
+  }>;
+  components: CMSPlanComponentSpec[];
+  content_models: CMSPlanCollectionSpec[];
+  mongodb_architecture: {
+    database_name: string;
+    collections: Array<{ collection_name: string; purpose: string }>;
+  };
+  api_architecture: Array<{
+    method: string;
+    path: string;
+    summary: string;
+    required_permission?: string | null;
+  }>;
+  auth_and_permissions: {
+    auth_strategy: string;
+    roles: Array<{ role: string; permissions: string[]; description: string }>;
+  };
+  media_architecture: {
+    provider: string;
+    configured: boolean;
+    cdn_base_url?: string | null;
+    upload_mode: string;
+    status_note: string;
+  };
+  repository_change_plan: {
+    scenario: string;
+    files: Array<{ path: string; action: string; purpose: string }>;
+    new_dependencies: string[];
+    required_env_vars: string[];
+  };
+  risks_and_assumptions: string[];
+  validation_report?: {
+    deterministic_passed: boolean;
+    semantic_passed: boolean;
+    passed: boolean;
+    repair_iterations: number;
+    semantic_summary?: string | null;
+    issues: Array<{ severity: string; code: string; message: string }>;
+  } | null;
+}
+
+export interface CMSPageRecord {
+  page_id: string;
+  project_id: string;
+  organization_id: string;
+  cms_plan_id: string;
+  route: string;
+  title: string;
+  page_type: string;
+  template_name: string;
+  status: "draft" | "published" | "archived";
+  draft_data: { content: Array<{ type: string; props: Record<string, unknown> }>; root: Record<string, unknown> };
+  published_data?: { content: Array<{ type: string; props: Record<string, unknown> }>; root: Record<string, unknown> } | null;
+  current_version: number;
+  published_version?: number | null;
+  published_at?: string | null;
+  updated_at: string;
+}
+
+export interface CMSPageVersion {
+  version_id: string;
+  page_id: string;
+  version_number: number;
+  title: string;
+  change_note?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CMSCollectionItem {
+  item_id: string;
+  collection_name: string;
+  slug?: string | null;
+  status: "draft" | "published" | "archived";
+  draft_data: Record<string, unknown>;
+  published_data?: Record<string, unknown> | null;
+  updated_at: string;
+}
+
+export interface CMSMediaItem {
+  media_id: string;
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  cdn_url?: string | null;
+  provider: string;
+  upload_status: string;
+  alt_text?: string | null;
+  created_at: string;
+}
+
+export interface CMSGlobalSettings {
+  settings_id: string;
+  project_id: string;
+  navigation: Array<{ label: string; href: string }>;
+  footer_links: Array<{ label: string; href: string }>;
+  branding: Record<string, unknown>;
+  site_title?: string | null;
+  updated_at: string;
+}
+
+export interface CMSWorkspaceSummary {
+  project_id: string;
+  organization_id: string;
+  cms_plan_id?: string | null;
+  plan_status?: string | null;
+  plan_version?: number | null;
+  total_pages: number;
+  draft_pages: number;
+  published_pages: number;
+  total_collections: number;
+  total_collection_items: number;
+  total_media: number;
+  media_provider_configured: boolean;
+}
+
 export interface ApprovalRecord {
   approval_id: string;
   thread_id: string;

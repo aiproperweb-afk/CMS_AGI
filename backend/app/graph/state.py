@@ -59,6 +59,13 @@ class AgentState(TypedDict, total=False):
     sitemap_info: dict[str, Any] | None
     crawl_stats: dict[str, Any] | None
     site_model: dict[str, Any] | None
+    cms_plan_id: str | None
+    cms_plan_version: int | None
+    cms_plan_hash: str | None
+    cms_plan_status: str | None
+    cms_generation_status: str | None
+    cms_repair_count: int
+    cms_artifacts_manifest: Annotated[dict[str, Any], _merge_dicts]
     cms_plan: dict[str, Any] | None
     generated_files: Annotated[list[dict[str, Any]], _append_unique_files]
 

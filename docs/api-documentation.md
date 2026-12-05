@@ -1,6 +1,6 @@
 # API Documentation (`/api/v1`)
 
-All protected endpoints require `Authorization: Bearer <jwt_access_token>`.
+All protected endpoints require `Authorization: Bearer <jwt_access_token>` and enforce organization isolation plus server-side RBAC.
 
 ## Health & Auth
 - `GET /api/v1/health` — Application status and MongoDB Atlas ping latency.
@@ -32,3 +32,20 @@ All protected endpoints require `Authorization: Bearer <jwt_access_token>`.
 - `GET /api/v1/analyses/{analysis_id}/repositories` — Frontend and backend `repository_analyses`.
 - `GET /api/v1/analyses/{analysis_id}/site-model` — Unified Pydantic v2 `SiteModel` for Phase 3.
 - `POST /api/v1/analyses/{analysis_id}/retry` — Retry failed crawl routes and regenerate `SiteModel`.
+
+## Phase 3 CMS Planning & Approval Endpoints (`/api/v1/cms`)
+- `POST /api/v1/cms/projects/{project_id}/plan` — Generate and validate website-specific `CMSPlan` from persisted `SiteModel`, pausing at human approval gate (`201`).
+- `GET /api/v1/cms/projects/{project_id}/plan` — Retrieve latest `CMSPlan` for a project.
+- `POST /api/v1/cms/plans/{cms_plan_id}/approval` — Submit `approve`, `reject`, or `request_modifications` bound to exact `plan_version` and `plan_hash` (`409` on mismatch). Approval generates Puck artifacts, seeds draft pages, and writes to an isolated GitHub branch when configured.
+- `GET /api/v1/cms/projects/{project_id}/generated-artifacts` — Retrieve generated TSX/JSON manifests and GitHub branch status (`null` until approved).
+
+## Phase 3 CMS Runtime Endpoints (`/api/v1/cms/{project_id}`)
+- `GET /api/v1/cms/{project_id}/workspace` — Summary of plan status, draft/published page counts, collections, and media.
+- `GET /api/v1/cms/{project_id}/pages` · `POST /api/v1/cms/{project_id}/pages` — List or create draft pages.
+- `GET /api/v1/cms/{project_id}/pages/{page_id}` · `PUT /api/v1/cms/{project_id}/pages/{page_id}` — Read page or save draft Puck JSON (creates version snapshot without modifying `published_data`).
+- `POST /api/v1/cms/{project_id}/pages/{page_id}/publish` · `/unpublish` — Explicitly publish current draft to `published_data` or unpublish (`PUBLISH_CONTENT` permission required).
+- `GET /api/v1/cms/{project_id}/pages/{page_id}/versions` · `POST .../versions/{version_number}/restore` — List immutable snapshots or restore an older snapshot as a new draft version.
+- `GET /api/v1/cms/{project_id}/public/pages?organization_id=...&route=...` — Public delivery returning **only** explicitly published pages (`404` for drafts or unpublished routes).
+- `GET|POST /api/v1/cms/{project_id}/collections/{collection_name}/items` · `PUT|DELETE .../{item_id}` · `POST .../{item_id}/publish` — Schema-validated collection CRUD & publish.
+- `GET|POST /api/v1/cms/{project_id}/media` — List or validate/register Hostinger CDN media assets (MIME allowlist, size limit, SSRF URL check).
+- `GET|PUT /api/v1/cms/{project_id}/settings` — Read or update global navigation, footer links, branding, and site title (`MANAGE_CMS_CONFIG` required for updates).

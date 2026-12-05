@@ -160,12 +160,77 @@ def get_phase2_index_specs() -> dict[CollectionName, list[IndexModel]]:
     }
 
 
+def get_phase3_index_specs() -> dict[CollectionName, list[IndexModel]]:
+    """Return IndexModel specifications for Phase 3 CMSPlan and CMS runtime collections."""
+    return {
+        CollectionName.CMS_PLANS: [
+            IndexModel([("cms_plan_id", ASCENDING)], unique=True, name="uq_cms_plans_plan_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING), ("plan_version", DESCENDING)],
+                name="idx_cms_plans_org_project_ver",
+            ),
+            IndexModel([("thread_id", ASCENDING)], name="idx_cms_plans_thread_id"),
+        ],
+        CollectionName.CMS_PAGES: [
+            IndexModel([("page_id", ASCENDING)], unique=True, name="uq_cms_pages_page_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING), ("route", ASCENDING)],
+                unique=True,
+                name="uq_cms_pages_org_project_route",
+            ),
+            IndexModel([("status", ASCENDING)], name="idx_cms_pages_status"),
+        ],
+        CollectionName.CMS_PAGE_VERSIONS: [
+            IndexModel([("version_id", ASCENDING)], unique=True, name="uq_cms_page_versions_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("page_id", ASCENDING), ("version_number", DESCENDING)],
+                unique=True,
+                name="uq_cms_page_versions_page_ver",
+            ),
+        ],
+        CollectionName.CMS_COLLECTION_ITEMS: [
+            IndexModel([("item_id", ASCENDING)], unique=True, name="uq_cms_collection_items_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING), ("collection_name", ASCENDING)],
+                name="idx_cms_items_org_project_col",
+            ),
+            IndexModel([("status", ASCENDING)], name="idx_cms_items_status"),
+        ],
+        CollectionName.CMS_MEDIA: [
+            IndexModel([("media_id", ASCENDING)], unique=True, name="uq_cms_media_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING), ("created_at", DESCENDING)],
+                name="idx_cms_media_org_project",
+            ),
+        ],
+        CollectionName.CMS_SETTINGS: [
+            IndexModel([("settings_id", ASCENDING)], unique=True, name="uq_cms_settings_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING)],
+                unique=True,
+                name="uq_cms_settings_org_project",
+            ),
+        ],
+        CollectionName.CMS_GENERATION_RUNS: [
+            IndexModel([("generation_id", ASCENDING)], unique=True, name="uq_cms_gen_runs_id"),
+            IndexModel(
+                [("organization_id", ASCENDING), ("project_id", ASCENDING), ("created_at", DESCENDING)],
+                name="idx_cms_gen_runs_org_project",
+            ),
+        ],
+    }
+
+
 async def ensure_active_indexes(
     db: Any,
     specs: dict[CollectionName, list[IndexModel]] | None = None,
 ) -> dict[str, list[str]]:
-    """Create Phase 1 + Phase 2 indexes idempotently."""
-    target_specs = specs or {**get_phase1_index_specs(), **get_phase2_index_specs()}
+    """Create Phase 1 + Phase 2 + Phase 3 indexes idempotently."""
+    target_specs = specs or {
+        **get_phase1_index_specs(),
+        **get_phase2_index_specs(),
+        **get_phase3_index_specs(),
+    }
     results: dict[str, list[str]] = {}
 
     for collection_enum, indexes in target_specs.items():

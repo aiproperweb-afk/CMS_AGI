@@ -1,4 +1,4 @@
-# MongoDB Atlas Database Schema (Phase 1 & Phase 2)
+# MongoDB Atlas Database Schema (Phase 1, Phase 2 & Phase 3)
 
 Database name (default): `lgpsm_agentic_cms`  
 Driver: `pymongo` (`AsyncMongoClient` for app CRUD, `MongoClient` for `langgraph-checkpoint-mongodb`).
@@ -39,5 +39,32 @@ Stores read-only frontend and backend GitHub inspection findings (framework, com
 Stores screenshot and report metadata with optional TTL expiration (`expires_at`).
 - **Indexes**: `uq_analysis_artifacts_id`, `idx_analysis_artifacts_org_analysis`, `ttl_analysis_artifacts_expires_at` (`expireAfterSeconds=0`).
 
-## Reserved Later-Phase Collections
-- `cms_plans` (Phase 3+)
+## Phase 3 Active Collections
+
+### 1. `cms_plans`
+Stores versioned `CMSPlan` specifications (Sections A–I), validation reports, status, and SHA-256 `plan_hash`.
+- **Indexes**: `uq_cms_plans_plan_id`, `idx_cms_plans_org_project_ver`.
+
+### 2. `cms_pages`
+Stores generated and edited CMS pages with strict `draft_data` vs `published_data` separation, `current_version`, `published_version`, and status.
+- **Indexes**: `uq_cms_pages_page_id`, `uq_cms_pages_org_project_route` (`organization_id`, `project_id`, `route`), `idx_cms_pages_status`.
+
+### 3. `cms_page_versions`
+Stores immutable per-save draft version snapshots enabling non-destructive rollback/restoration.
+- **Indexes**: `uq_cms_page_versions_id`, `uq_cms_page_versions_page_num` (`page_id`, `version_number`).
+
+### 4. `cms_collection_items`
+Stores schema-validated structured collection items with draft vs published payloads.
+- **Indexes**: `uq_cms_collection_items_id`, `idx_cms_collection_items_org_proj_col`.
+
+### 5. `cms_media`
+Stores validated Hostinger CDN media asset metadata (filename, MIME type, byte size, CDN URL / upload status, alt text).
+- **Indexes**: `uq_cms_media_id`, `idx_cms_media_org_project`.
+
+### 6. `cms_settings`
+Stores per-project global CMS navigation, footer links, branding, and site title.
+- **Indexes**: `uq_cms_settings_org_project`.
+
+### 7. `cms_generation_runs`
+Stores generated TypeScript/Puck artifact manifests and seeded page counts bound to approved plans.
+- **Indexes**: `uq_cms_gen_runs_id`, `idx_cms_gen_runs_org_project`.

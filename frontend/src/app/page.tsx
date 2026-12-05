@@ -13,10 +13,15 @@ import { DiscoveredPagesTable } from "@/features/analysis/DiscoveredPagesTable";
 import { RepoFindingsPanel } from "@/features/analysis/RepoFindingsPanel";
 import { SiteModelSummaryModal } from "@/features/analysis/SiteModelSummaryModal";
 import { ApprovalQueue } from "@/features/approvals/ApprovalQueue";
+import { CMSPlanApprovalPanel } from "@/features/cms/CMSPlanApprovalPanel";
+import { CMSWorkspace } from "@/features/cms/CMSWorkspace";
 import { ProjectList } from "@/features/projects/ProjectList";
 import { useAnalysisData } from "@/hooks/use-analysis-data";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspaceData } from "@/hooks/use-workspace-data";
+import { cmsService } from "@/services/cms-service";
+import type { CMSPlan } from "@/types/cms";
+import { useEffect } from "react";
 
 export default function DashboardPage() {
   const { user, health, loading, login, register, logout, refreshHealth } = useAuth();
@@ -41,6 +46,17 @@ export default function DashboardPage() {
 
   const [notification, setNotification] = useState<NotificationState | null>(null);
   const [siteModelOpen, setSiteModelOpen] = useState<boolean>(false);
+  const [cmsPlan, setCmsPlan] = useState<CMSPlan | null>(null);
+
+  const activeProjectId = selectedThread?.project_id || projects[0]?.project_id || null;
+
+  useEffect(() => {
+    if (!user || !activeProjectId) {
+      setCmsPlan(null);
+      return;
+    }
+    void cmsService.getLatestPlan(activeProjectId).then(setCmsPlan);
+  }, [user, activeProjectId]);
 
   function showError(message: string) {
     setNotification({ type: "error", title: "Action Failed", message });
@@ -195,6 +211,31 @@ export default function DashboardPage() {
 
               <RepoFindingsPanel repositories={repositories} />
               <DiscoveredPagesTable routes={routes} pages={pages} />
+
+              <CMSPlanApprovalPanel
+                projectId={activeProjectId}
+                hasSiteModel={Boolean(siteModel)}
+                plan={cmsPlan}
+                onPlanUpdated={(updatedPlan) => {
+                  setCmsPlan(updatedPlan);
+                  setNotification({
+                    type: "info",
+                    title: "CMSPlan Updated",
+                    message: `CMSPlan v${updatedPlan.plan_version} is ${updatedPlan.status}.`,
+                  });
+                }}
+                onError={showError}
+              />
+
+              <CMSWorkspace
+                projectId={activeProjectId}
+                plan={cmsPlan}
+                user={user}
+                onError={showError}
+                onNotify={(title, message) =>
+                  setNotification({ type: "success", title, message })
+                }
+              />
             </div>
           </div>
         )}
