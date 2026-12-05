@@ -4,7 +4,7 @@ from typing import Any
 
 from pymongo import DESCENDING
 
-from app.core.constants import CollectionName
+from app.core.constants import CMSPlanStatus, CollectionName
 from app.database.mongodb import MongoDBManager
 from app.utils.serializers import serialize_mongo_doc, utc_now
 
@@ -44,13 +44,94 @@ class CMSPlanRepository:
         project_id: str,
         organization_id: str,
     ) -> dict[str, Any] | None:
+        return await self._first_plan(
+            {"project_id": project_id, "organization_id": organization_id}
+        )
+
+    async def get_latest_approved_plan_for_project(
+        self,
+        project_id: str,
+        organization_id: str,
+    ) -> dict[str, Any] | None:
+        return await self._first_plan(
+            {
+                "project_id": project_id,
+                "organization_id": organization_id,
+                "status": CMSPlanStatus.APPROVED.value,
+            }
+        )
+
+    async def _first_plan(self, query: dict[str, Any]) -> dict[str, Any] | None:
         cursor = (
-            self.plans.find({"project_id": project_id, "organization_id": organization_id})
-            .sort("plan_version", DESCENDING)
+            self.plans.find(query)
+            .sort([("plan_version", DESCENDING), ("created_at", DESCENDING)])
             .limit(1)
         )
         docs = await cursor.to_list(length=1)
         return serialize_mongo_doc(docs[0]) if docs else None
+
+    async def get_plan_by_thread(
+        self,
+        thread_id: str,
+        organization_id: str,
+    ) -> dict[str, Any] | None:
+        doc = await self.plans.find_one(
+            {"thread_id": thread_id, "organization_id": organization_id}
+        )
+        return serialize_mongo_doc(doc)
+
+    async def claim_decision(
+        self,
+        cms_plan_id: str,
+        organization_id: str,
+        *,
+        expected_status: str,
+        expected_hash: str,
+        claim: str,
+    ) -> bool:
+        """Atomically reserve a plan so only one decision can be processed at a time."""
+        result = await self.plans.update_one(
+            {
+                "cms_plan_id": cms_plan_id,
+                "organization_id": organization_id,
+                "status": expected_status,
+                "plan_hash": expected_hash,
+                "decision_claim": None,
+            },
+            {"$set": {"decision_claim": claim}},
+        )
+        return result.matched_count == 1
+
+    async def release_decision(self, cms_plan_id: str, organization_id: str, claim: str) -> None:
+        await self.plans.update_one(
+            {
+                "cms_plan_id": cms_plan_id,
+                "organization_id": organization_id,
+                "decision_claim": claim,
+            },
+            {"$set": {"decision_claim": None}},
+        )
+
+    async def get_generation(
+        self,
+        generation_id: str,
+        organization_id: str,
+    ) -> dict[str, Any] | None:
+        doc = await self.generation_runs.find_one(
+            {"generation_id": generation_id, "organization_id": organization_id}
+        )
+        return serialize_mongo_doc(doc)
+
+    async def update_generation_run(
+        self,
+        generation_id: str,
+        organization_id: str,
+        updates: dict[str, Any],
+    ) -> None:
+        await self.generation_runs.update_one(
+            {"generation_id": generation_id, "organization_id": organization_id},
+            {"$set": {**updates, "updated_at": utc_now()}},
+        )
 
     async def update_plan(
         self,

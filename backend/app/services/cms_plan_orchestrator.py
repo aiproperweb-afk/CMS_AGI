@@ -9,7 +9,12 @@ from langgraph.types import Command
 
 from app.core.config import Settings, get_settings
 from app.core.constants import ApprovalStatus, AuditAction, CMSPlanStatus
-from app.core.exceptions import AuthorizationError, ConflictError, ResourceNotFoundError
+from app.core.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    DatabaseError,
+    ResourceNotFoundError,
+)
 from app.database.mongodb import MongoDBManager
 from app.database.repositories.analysis_repository import AnalysisRepository
 from app.database.repositories.approval_repository import ApprovalRepository
@@ -29,6 +34,7 @@ from app.services.cms_planner_service import CMSPlannerService
 from app.services.github_writer_service import GitHubWriterService
 from app.services.llm_service import LLMService
 from app.services.media_service import MediaService
+from app.utils.validators import parse_github_repo
 from app.core.constants import CMSPermission
 
 
@@ -116,6 +122,9 @@ class CMSPlanOrchestratorService:
         if project is None:
             raise ResourceNotFoundError(f"Project '{project_id}' was not found")
 
+        if self._checkpointer is None:
+            raise DatabaseError("Workflow checkpointing is unavailable; CMS planning is disabled.")
+
         sm_doc = await self._site_model_repo.get_latest_for_project(project_id, org_id)
         if sm_doc is None:
             raise ResourceNotFoundError(
@@ -144,16 +153,9 @@ class CMSPlanOrchestratorService:
         }
         await graph.ainvoke(initial_state, config=run_config)
 
-        plan_doc = await self._plan_repo.get_latest_plan_for_project(project_id, org_id)
+        plan_doc = await self._plan_repo.get_plan_by_thread(plan_thread_id, org_id)
         assert plan_doc is not None
         plan = CMSPlan(**plan_doc)
-
-        await self._plan_repo.update_plan(
-            plan.cms_plan_id,
-            org_id,
-            {"thread_id": plan_thread_id},
-        )
-        plan.thread_id = plan_thread_id
 
         if plan.status == CMSPlanStatus.AWAITING_APPROVAL:
             await self._approval_service.create_pending_approval(
@@ -200,17 +202,114 @@ class CMSPlanOrchestratorService:
             raise ResourceNotFoundError(f"CMSPlan '{cms_plan_id}' was not found")
 
         plan = CMSPlan(**plan_doc)
-        if plan.status not in (
+        decidable = plan.status in (
             CMSPlanStatus.AWAITING_APPROVAL,
             CMSPlanStatus.CHANGES_REQUESTED,
-        ):
+        )
+        # An approved plan whose generation did not finish may be approved again to retry it.
+        retry = plan.status == CMSPlanStatus.APPROVED and payload.decision == "approve"
+        if retry:
+            run = await self._plan_repo.get_generation(
+                f"gen_{plan.cms_plan_id}_v{plan.plan_version}", org_id
+            )
+            retry = run is None or run.get("status") != "completed"
+        if not decidable and not retry:
             raise ConflictError(f"CMSPlan is in status '{plan.status.value}' and cannot be decided")
 
         if payload.plan_version != plan.plan_version or payload.plan_hash != plan.plan_hash:
             raise ConflictError(
                 "CMSPlan version or hash mismatch; reload the latest plan before approving."
             )
+        if compute_cms_plan_hash(plan) != plan.plan_hash:
+            raise ConflictError("CMSPlan content no longer matches its hash; generate a new plan.")
+        latest = await self._plan_repo.get_latest_plan_for_project(plan.project_id, org_id)
+        if latest is not None and latest["cms_plan_id"] != plan.cms_plan_id:
+            raise ConflictError("A newer CMSPlan exists for this project; review that one instead.")
 
+        claim = uuid.uuid4().hex
+        if not await self._plan_repo.claim_decision(
+            plan.cms_plan_id,
+            org_id,
+            expected_status=plan.status.value,
+            expected_hash=plan.plan_hash,
+            claim=claim,
+        ):
+            raise ConflictError("Another decision on this CMSPlan is already being processed.")
+        try:
+            if retry:
+                return await self._retry_generation(plan=plan, user=user)
+            return await self._decide(plan=plan, payload=payload, user=user)
+        finally:
+            await self._plan_repo.release_decision(plan.cms_plan_id, org_id, claim)
+
+    async def _github_ref_for_project(
+        self,
+        *,
+        project_id: str,
+        organization_id: str,
+        repository_url: str | None,
+    ) -> str | None:
+        """Find the token supplied for this project's repository when a workflow was started.
+
+        CMS planning threads have no thread record of their own, so the token lives on the
+        project's earlier workflow thread. It is only reused for the same repository.
+        """
+        if not repository_url:
+            return None
+        target = parse_github_repo(repository_url).full_name.lower()
+        threads = await self._thread_repo.list_threads_by_organization(
+            organization_id, project_id=project_id
+        )
+        for thread in threads:
+            supplied_url = (thread.get("input_urls") or {}).get("frontend_repository_url")
+            if (
+                thread.get("encrypted_github_ref")
+                and supplied_url
+                and parse_github_repo(supplied_url).full_name.lower() == target
+            ):
+                return str(thread["encrypted_github_ref"])
+        return None
+
+    async def _retry_generation(self, *, plan: CMSPlan, user: dict[str, Any]) -> dict[str, Any]:
+        org_id = user["organization_id"]
+        project = await self._project_repo.get_by_id(plan.project_id, org_id)
+        if project is None:
+            raise ResourceNotFoundError(f"Project '{plan.project_id}' was not found")
+        repository_url = project.get("frontend_repository_url")
+        await self._generator.generate_and_apply(
+            plan=plan,
+            user_id=user["user_id"],
+            github_writer=self._github_writer,
+            repository_url=repository_url,
+            encrypted_access_reference=await self._github_ref_for_project(
+                project_id=plan.project_id,
+                organization_id=org_id,
+                repository_url=repository_url,
+            ),
+        )
+        return await self._decision_result("approve", plan, org_id)
+
+    async def _decision_result(
+        self, decision: str, plan: CMSPlan, organization_id: str
+    ) -> dict[str, Any]:
+        updated_doc = await self._plan_repo.get_plan(plan.cms_plan_id, organization_id)
+        assert updated_doc is not None
+        return {
+            "decision": decision,
+            "plan": CMSPlan(**updated_doc).model_dump(mode="json"),
+            "generated": await self._plan_repo.get_generation(
+                f"gen_{plan.cms_plan_id}_v{plan.plan_version}", organization_id
+            ),
+        }
+
+    async def _decide(
+        self,
+        *,
+        plan: CMSPlan,
+        payload: CMSPlanApprovalRequest,
+        user: dict[str, Any],
+    ) -> dict[str, Any]:
+        org_id = user["organization_id"]
         if payload.decision == "request_modifications":
             revised = self._planner.apply_modifications(
                 plan,
@@ -237,6 +336,28 @@ class CMSPlanOrchestratorService:
                 "generated": None,
             }
 
+        project = await self._project_repo.get_by_id(plan.project_id, org_id)
+        if project is None:
+            raise ResourceNotFoundError(f"Project '{plan.project_id}' was not found")
+        run_config: dict[str, Any] = {"configurable": {"thread_id": plan.thread_id}}
+        encrypted_ref = await self._github_ref_for_project(
+            project_id=plan.project_id,
+            organization_id=org_id,
+            repository_url=project.get("frontend_repository_url"),
+        )
+        if encrypted_ref:
+            run_config["configurable"]["encrypted_github_ref"] = encrypted_ref
+
+        # Verify the workflow can actually resume before consuming the approval record.
+        if self._checkpointer is None:
+            raise DatabaseError("Workflow checkpointing is unavailable; the decision was not recorded.")
+        graph = self._compile_subgraph()
+        snapshot = await graph.aget_state(run_config)
+        if not snapshot or not snapshot.next:
+            raise ConflictError(
+                "This CMSPlan has no resumable approval checkpoint; generate a new plan."
+            )
+
         # Record human approval / rejection in approvals collection
         from app.schemas.approval import ApprovalDecisionRequest
 
@@ -254,42 +375,19 @@ class CMSPlanOrchestratorService:
             ),
         )
 
-        graph = self._compile_subgraph()
-        thread_doc = await self._thread_repo.get_thread(plan.thread_id, org_id)
-        run_config: dict[str, Any] = {
-            "configurable": {
-                "thread_id": plan.thread_id,
-                **({"encrypted_github_ref": thread_doc["encrypted_github_ref"]} if thread_doc and thread_doc.get("encrypted_github_ref") else {}),
-            }
-        }
-
-        if self._checkpointer is not None:
-            snapshot = await graph.aget_state(run_config)
-            if snapshot and snapshot.next:
-                await graph.ainvoke(
-                    Command(
-                        resume={
-                            "decision": payload.decision,
-                            "plan_version": payload.plan_version,
-                            "plan_hash": payload.plan_hash,
-                            "reviewer_id": user["user_id"],
-                            "comment": payload.comment,
-                        }
-                    ),
-                    config=run_config,
-                )
-
-        updated_plan_doc = await self._plan_repo.get_plan(cms_plan_id, org_id)
-        assert updated_plan_doc is not None
-        updated_plan = CMSPlan(**updated_plan_doc)
-        gen_doc = await self._plan_repo.get_latest_generation_for_project(
-            plan.project_id, org_id
+        await graph.ainvoke(
+            Command(
+                resume={
+                    "decision": payload.decision,
+                    "plan_version": payload.plan_version,
+                    "plan_hash": payload.plan_hash,
+                    "reviewer_id": user["user_id"],
+                    "comment": payload.comment,
+                }
+            ),
+            config=run_config,
         )
-        return {
-            "decision": payload.decision,
-            "plan": updated_plan.model_dump(mode="json"),
-            "generated": gen_doc,
-        }
+        return await self._decision_result(payload.decision, plan, org_id)
 
     async def get_generated_artifacts(
         self,

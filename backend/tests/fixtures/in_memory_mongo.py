@@ -3,6 +3,7 @@
 import copy
 from collections import defaultdict
 from threading import RLock
+from types import SimpleNamespace
 from typing import Any
 
 from bson import ObjectId
@@ -188,7 +189,7 @@ class InMemorySyncCollection:
         query: dict[str, Any],
         update: dict[str, Any],
         upsert: bool = False,
-    ) -> None:
+    ) -> SimpleNamespace:
         with self._state.lock:
             for idx, doc in enumerate(self._docs()):
                 if _matches(doc, query):
@@ -196,13 +197,14 @@ class InMemorySyncCollection:
                     _apply_update(candidate, update, is_insert=False)
                     self._check_unique(candidate, ignore_idx=idx)
                     self._docs()[idx] = candidate
-                    return
+                    return SimpleNamespace(matched_count=1)
             if upsert:
                 new_doc = {k: copy.deepcopy(v) for k, v in query.items() if not k.startswith("$")}
                 new_doc.setdefault("_id", ObjectId())
                 _apply_update(new_doc, update, is_insert=True)
                 self._check_unique(new_doc)
                 self._docs().append(new_doc)
+            return SimpleNamespace(matched_count=0)
 
     def bulk_write(self, operations: list[UpdateOne]) -> None:
         for op in operations:
@@ -274,8 +276,8 @@ class InMemoryAsyncCollection:
         query: dict[str, Any],
         update: dict[str, Any],
         upsert: bool = False,
-    ) -> None:
-        self._sync.update_one(query, update, upsert=upsert)
+    ) -> SimpleNamespace:
+        return self._sync.update_one(query, update, upsert=upsert)
 
     async def delete_many(self, query: dict[str, Any]) -> None:
         self._sync.delete_many(query)

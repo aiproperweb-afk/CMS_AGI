@@ -308,6 +308,8 @@ export function CMSWorkspace({
 
           {activePage && (
             <PuckVisualEditor
+              // Puck reads `data` only on mount, so each page needs its own editor instance.
+              key={activePage.page_id}
               projectId={projectId}
               plan={plan}
               page={activePage}

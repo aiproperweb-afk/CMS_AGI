@@ -51,6 +51,13 @@ class CMSRuntimeRepository:
         stored = await self.pages.find_one(query)
         return serialize_mongo_doc(stored) or {}
 
+    async def insert_page(self, doc: dict[str, Any]) -> dict[str, Any]:
+        """Insert a new page; the unique route index rejects duplicates instead of overwriting."""
+        now = utc_now()
+        payload = {**doc, "created_at": now, "updated_at": now}
+        await self.pages.insert_one(payload)
+        return serialize_mongo_doc(payload) or {}
+
     async def get_page(
         self,
         page_id: str,
@@ -114,15 +121,20 @@ class CMSRuntimeRepository:
         project_id: str,
         organization_id: str,
         updates: dict[str, Any],
+        *,
+        expected_version: int | None = None,
     ) -> dict[str, Any] | None:
-        await self.pages.update_one(
-            {
-                "page_id": page_id,
-                "project_id": project_id,
-                "organization_id": organization_id,
-            },
-            {"$set": {**updates, "updated_at": utc_now()}},
-        )
+        """Update a page. With expected_version, return None if another write got there first."""
+        query: dict[str, Any] = {
+            "page_id": page_id,
+            "project_id": project_id,
+            "organization_id": organization_id,
+        }
+        if expected_version is not None:
+            query["current_version"] = expected_version
+        result = await self.pages.update_one(query, {"$set": {**updates, "updated_at": utc_now()}})
+        if expected_version is not None and result.matched_count != 1:
+            return None
         return await self.get_page(page_id, project_id, organization_id)
 
     async def create_page_version(self, doc: dict[str, Any]) -> dict[str, Any]:

@@ -46,7 +46,7 @@ class GitHubWriterService:
         repository_url: str | None,
         generated_files: list[dict[str, Any]],
         encrypted_access_reference: str | None = None,
-        base_branch: str = "main",
+        base_branch: str | None = None,
         overwrite_existing: bool = False,
     ) -> dict[str, Any]:
         """Create an isolated branch and commit approved CMS files without touching main/prod."""
@@ -91,6 +91,16 @@ class GitHubWriterService:
         client = self._http_client or httpx.AsyncClient(timeout=10.0, follow_redirects=False)
 
         try:
+            if base_branch is None:
+                repo_resp = await safe_fetch_with_redirect_validation(
+                    f"https://api.github.com/repos/{ref.owner}/{ref.repo}",
+                    headers=headers,
+                    client=client,
+                    resolve_dns=owns_client,
+                )
+                default = repo_resp.json().get("default_branch") if repo_resp.status_code == 200 else None
+                base_branch = str(default or "main")
+
             # 1. Retrieve latest base commit SHA
             ref_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/git/ref/heads/{quote(base_branch)}"
             base_resp = await safe_fetch_with_redirect_validation(
@@ -125,10 +135,12 @@ class GitHubWriterService:
                     "changed_files": [],
                 }
 
-            # 3. Conflict-check and write approved files
+            # 3. Conflict-check every file before writing any of them
             applied_files: list[dict[str, Any]] = []
+            pending: list[tuple[str, str, str, str | None]] = []
             for file_entry in generated_files:
                 safe_path = validate_target_repo_path(str(file_entry["path"]))
+                content = str(file_entry["content"])
                 encoded_path = "/".join(quote(seg) for seg in safe_path.split("/"))
                 contents_url = (
                     f"https://api.github.com/repos/{ref.owner}/{ref.repo}/contents/{encoded_path}"
@@ -142,17 +154,34 @@ class GitHubWriterService:
                 )
                 existing_sha = None
                 if existing_resp.status_code == 200:
+                    existing = existing_resp.json()
+                    if existing.get("content") is not None and base64.b64decode(
+                        existing["content"]
+                    ) == content.encode("utf-8"):
+                        # Already committed by an earlier attempt.
+                        applied_files.append({"path": safe_path, "status": "unchanged"})
+                        continue
                     if not overwrite_existing:
                         raise ConflictError(
                             f"Target file '{safe_path}' already exists on branch '{working_branch}'"
                         )
-                    existing_sha = existing_resp.json().get("sha")
+                    existing_sha = existing.get("sha")
+                elif existing_resp.status_code != 404:
+                    return {
+                        "applied": False,
+                        "status": "file_check_failed",
+                        "status_code": existing_resp.status_code,
+                        "branch": working_branch,
+                        "base_sha": base_sha,
+                        "changed_files": [],
+                    }
+                pending.append((safe_path, contents_url, content, existing_sha))
 
+            commit_sha: str | None = None
+            for safe_path, contents_url, content, existing_sha in pending:
                 body: dict[str, Any] = {
                     "message": f"chore(cms): apply {safe_path} from approved CMSPlan v{plan.plan_version}",
-                    "content": base64.b64encode(
-                        str(file_entry["content"]).encode("utf-8")
-                    ).decode("ascii"),
+                    "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
                     "branch": working_branch,
                 }
                 if existing_sha:
@@ -168,7 +197,18 @@ class GitHubWriterService:
                         "base_sha": base_sha,
                         "changed_files": applied_files,
                     }
+                commit_sha = (put_resp.json().get("commit") or {}).get("sha") or commit_sha
                 applied_files.append({"path": safe_path, "status": "committed"})
+
+            if commit_sha is None:
+                head_resp = await safe_fetch_with_redirect_validation(
+                    f"https://api.github.com/repos/{ref.owner}/{ref.repo}/git/ref/heads/{quote(working_branch)}",
+                    headers=headers,
+                    client=client,
+                    resolve_dns=owns_client,
+                )
+                if head_resp.status_code == 200:
+                    commit_sha = head_resp.json()["object"]["sha"]
 
             return {
                 "applied": True,
@@ -177,6 +217,7 @@ class GitHubWriterService:
                 "base_branch": base_branch,
                 "base_sha": base_sha,
                 "branch": working_branch,
+                "commit_sha": commit_sha,
                 "changed_files": applied_files,
             }
         finally:

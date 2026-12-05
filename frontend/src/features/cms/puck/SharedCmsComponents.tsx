@@ -50,6 +50,11 @@ export function SharedCmsBlockRenderer({
   if (componentType === "HeroSection") {
     return (
       <section className="rounded-xl border border-slate-700/80 bg-gradient-to-br from-slate-900 to-indigo-950/60 p-8 text-white">
+        {typeof props.backgroundImage === "string" &&
+          (props.backgroundImage.startsWith("/") || props.backgroundImage.startsWith("https://")) && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={props.backgroundImage} alt="" className="mb-4 h-auto w-full rounded-lg" />
+          )}
         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
           {String(props.heading || "Welcome")}
         </h1>

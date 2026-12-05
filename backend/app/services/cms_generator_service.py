@@ -4,13 +4,16 @@ import json
 import uuid
 from typing import Any
 
+from pymongo.errors import DuplicateKeyError
+
 from app.core.constants import CMSPlanStatus, ContentPublishStatus
-from app.core.exceptions import AuthorizationError
+from app.core.exceptions import AuthorizationError, ExternalServiceError
 from app.database.repositories.cms_plan_repository import CMSPlanRepository
 from app.database.repositories.cms_runtime_repository import CMSRuntimeRepository
 from app.database.repositories.site_model_repository import SiteModelRepository
-from app.schemas.cms_plan import CMSPlan, ComponentSpec
+from app.schemas.cms_plan import CMSPlan, ComponentSpec, compute_cms_plan_hash
 from app.schemas.site_model import SiteModel
+from app.services.github_writer_service import GitHubWriterService
 from app.utils.serializers import utc_now
 
 
@@ -25,25 +28,26 @@ def _render_puck_config_tsx(plan: CMSPlan) -> str:
         fields_lines: list[str] = []
         for field in comp.props_schema:
             puck_type = field.puck_field_type if field.puck_field_type in {"text", "textarea", "number", "select", "radio"} else "textarea"
-            if puck_type in {"select", "radio"} and field.options:
-                opts = json.dumps(field.options)
-                fields_lines.append(
-                    f"        {field.name}: {{ type: '{puck_type}', label: {_escape_ts_string(field.name)}, options: {opts} }},"
-                )
-            else:
-                fields_lines.append(
-                    f"        {field.name}: {{ type: '{puck_type}', label: {_escape_ts_string(field.name)} }},"
-                )
+            options = field.options
+            if puck_type == "radio" and not options:
+                options = [{"label": "Yes", "value": "true"}, {"label": "No", "value": "false"}]
+            if puck_type == "select" and not options:
+                puck_type = "text"
+            options_ts = f", options: {json.dumps(options)}" if puck_type in {"select", "radio"} else ""
+            name_ts = _escape_ts_string(field.name)
+            fields_lines.append(
+                f"        {name_ts}: {{ type: '{puck_type}', label: {name_ts}{options_ts} }},"
+            )
         fields_block = "\n".join(fields_lines)
         defaults_json = json.dumps(comp.default_props, indent=8)
-        entry = f"""    {comp.puck_component_type}: {{
+        entry = f"""    {_escape_ts_string(comp.puck_component_type)}: {{
       label: {_escape_ts_string(comp.name)},
       fields: {{
 {fields_block}
       }},
       defaultProps: {defaults_json},
       render: (props: Record<string, unknown>) => (
-        <SharedCmsBlockRenderer componentType={_escape_ts_string(comp.puck_component_type)} props={{props}} />
+        <SharedCmsBlockRenderer componentType={{{_escape_ts_string(comp.puck_component_type)}}} props={{props}} />
       ),
     }}"""
         component_entries.append(entry)
@@ -89,14 +93,43 @@ export function SharedCmsBlockRenderer({{
     typeof props.ctaHref === "string" && (props.ctaHref.startsWith("/") || props.ctaHref.startsWith("https://"))
       ? props.ctaHref
       : "#";
+  const image =
+    typeof props.backgroundImage === "string" &&
+    (props.backgroundImage.startsWith("/") || props.backgroundImage.startsWith("https://"))
+      ? props.backgroundImage
+      : null;
+  let items: Array<Record<string, unknown>> = [];
+  try {{
+    const parsed: unknown = JSON.parse(String(props.itemsJson || "[]"));
+    if (Array.isArray(parsed)) {{
+      items = parsed.filter((item) => item && typeof item === "object");
+    }}
+  }} catch {{
+    items = [];
+  }}
+  const columns = props.columns === "2" ? 2 : 3;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-        {{componentType}}
-      </div>
+    <section data-cms-component={{componentType}} className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+      {{image && <img src={{image}} alt="" style={{{{ width: "100%", height: "auto" }}}} />}}
       <h2 className="text-xl font-bold text-slate-900">{{heading}}</h2>
       {{body && <p className="mt-2 whitespace-pre-line text-sm text-slate-600">{{body}}</p>}}
+      {{items.length > 0 && (
+        <ul
+          style={{{{
+            display: "grid",
+            gap: "0.75rem",
+            gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${{Math.floor(60 / columns)}}rem), 1fr))`,
+          }}}}
+        >
+          {{items.map((item, index) => (
+            <li key={{index}}>
+              <strong>{{String(item.title || item.name || item.question || "")}}</strong>
+              <p>{{String(item.description || item.summary || item.answer || "")}}</p>
+            </li>
+          ))}}
+        </ul>
+      )}}
       {{ctaLabel && (
         <a
           href={{ctaHref}}
@@ -137,6 +170,50 @@ class CMSGeneratorService:
         self._runtime_repo = runtime_repo
         self._site_model_repo = site_model_repo
 
+    async def generate_and_apply(
+        self,
+        *,
+        plan: CMSPlan,
+        user_id: str,
+        github_writer: GitHubWriterService,
+        repository_url: str | None,
+        encrypted_access_reference: str | None,
+    ) -> dict[str, Any]:
+        """Generate, push to the isolated branch, and record the true outcome."""
+        generation_id = f"gen_{plan.cms_plan_id}_v{plan.plan_version}"
+        try:
+            result = await self.generate_from_approved_plan(plan=plan, user_id=user_id)
+            github = await github_writer.apply_to_isolated_branch(
+                plan=plan,
+                repository_url=repository_url,
+                generated_files=result["generated_files"],
+                encrypted_access_reference=encrypted_access_reference,
+            )
+        except Exception as exc:
+            await self._plan_repo.update_generation_run(
+                generation_id,
+                plan.organization_id,
+                {"status": "failed", "error": type(exc).__name__},
+            )
+            raise
+
+        if github["applied"] or github["status"] == "skipped_no_repository":
+            status = "completed"
+        elif github["status"] == "skipped_no_write_token":
+            status = "not_pushed"
+        else:
+            status = "failed"
+        await self._plan_repo.update_generation_run(
+            generation_id,
+            plan.organization_id,
+            {"status": status, "github_integration": github, "error": None},
+        )
+        if status == "failed":
+            raise ExternalServiceError(
+                f"CMS files were not committed to GitHub ({github['status']}). Approve again to retry."
+            )
+        return {**result, "github": github}
+
     async def generate_from_approved_plan(
         self,
         *,
@@ -148,6 +225,8 @@ class CMSGeneratorService:
             raise AuthorizationError(
                 "CMS implementation generation requires an explicitly APPROVED CMSPlan."
             )
+        if compute_cms_plan_hash(plan) != plan.plan_hash:
+            raise AuthorizationError("CMSPlan content does not match the approved plan hash.")
 
         sm_doc = await self._site_model_repo.get_by_id(plan.site_model_id, plan.organization_id)
         site_model = SiteModel(**sm_doc) if sm_doc else None
@@ -229,25 +308,28 @@ class CMSGeneratorService:
                 "zones": {},
             }
             page_id = f"pg_{uuid.uuid4().hex[:12]}"
-            await self._runtime_repo.upsert_page(
-                {
-                    "page_id": page_id,
-                    "project_id": plan.project_id,
-                    "organization_id": plan.organization_id,
-                    "cms_plan_id": plan.cms_plan_id,
-                    "route": page_spec.route,
-                    "title": page_spec.title,
-                    "page_type": page_spec.page_type.value,
-                    "template_name": page_spec.template_name,
-                    "status": ContentPublishStatus.DRAFT.value,
-                    "draft_data": puck_data,
-                    "published_data": None,
-                    "seo_meta": {"title": page_spec.title},
-                    "current_version": 1,
-                    "published_version": None,
-                    "published_at": None,
-                }
-            )
+            try:
+                await self._runtime_repo.insert_page(
+                    {
+                        "page_id": page_id,
+                        "project_id": plan.project_id,
+                        "organization_id": plan.organization_id,
+                        "cms_plan_id": plan.cms_plan_id,
+                        "route": page_spec.route,
+                        "title": page_spec.title,
+                        "page_type": page_spec.page_type.value,
+                        "template_name": page_spec.template_name,
+                        "status": ContentPublishStatus.DRAFT.value,
+                        "draft_data": puck_data,
+                        "published_data": None,
+                        "seo_meta": {"title": page_spec.title},
+                        "current_version": 1,
+                        "published_version": None,
+                        "published_at": None,
+                    }
+                )
+            except DuplicateKeyError:
+                continue  # another run seeded this route first
             await self._runtime_repo.create_page_version(
                 {
                     "version_id": f"ver_{uuid.uuid4().hex[:12]}",
@@ -293,7 +375,8 @@ class CMSGeneratorService:
                 }
             )
 
-        generation_id = f"gen_{uuid.uuid4().hex[:12]}"
+        # Stable per plan version, so a retry updates the same run instead of adding another.
+        generation_id = f"gen_{plan.cms_plan_id}_v{plan.plan_version}"
         await self._plan_repo.upsert_generation_run(
             {
                 "generation_id": generation_id,
@@ -302,7 +385,7 @@ class CMSGeneratorService:
                 "cms_plan_id": plan.cms_plan_id,
                 "plan_version": plan.plan_version,
                 "plan_hash": plan.plan_hash,
-                "status": "completed",
+                "status": "generating",
                 "generated_files": generated_files,
                 "seeded_pages_count": seeded_pages_count,
                 "created_by": user_id,

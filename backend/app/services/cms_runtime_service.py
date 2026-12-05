@@ -5,6 +5,8 @@ import re
 import uuid
 from typing import Any
 
+from pymongo.errors import DuplicateKeyError
+
 from app.core.constants import AuditAction, CMSPermission, ContentPublishStatus
 from app.core.exceptions import (
     AuthorizationError,
@@ -63,6 +65,13 @@ class CMSRuntimeService:
                 raise AuthorizationError("You do not have access to this organization's project")
             raise ResourceNotFoundError(f"Project '{project_id}' was not found")
         return project
+
+    async def _runtime_plan(self, project_id: str, organization_id: str) -> CMSPlan | None:
+        """The plan that governs runtime validation: the approved one when there is one."""
+        doc = await self._plans.get_latest_approved_plan_for_project(
+            project_id, organization_id
+        ) or await self._plans.get_latest_plan_for_project(project_id, organization_id)
+        return CMSPlan(**doc) if doc else None
 
     async def _audit(
         self,
@@ -181,13 +190,12 @@ class CMSRuntimeService:
         if existing is not None:
             raise ConflictError(f"A CMS page for route '{route}' already exists")
 
-        plan_doc = await self._plans.get_latest_plan_for_project(project_id, org_id)
-        plan = CMSPlan(**plan_doc) if plan_doc else None
+        plan = await self._runtime_plan(project_id, org_id)
         validated_puck = self._validate_puck_data(payload.puck_data, plan)
 
         page_id = f"pg_{uuid.uuid4().hex[:12]}"
         cms_plan_id = plan.cms_plan_id if plan else "manual"
-        doc = await self._runtime.upsert_page(
+        page_doc = (
             {
                 "page_id": page_id,
                 "project_id": project_id,
@@ -206,6 +214,10 @@ class CMSRuntimeService:
                 "published_at": None,
             }
         )
+        try:
+            doc = await self._runtime.insert_page(page_doc)
+        except DuplicateKeyError as exc:
+            raise ConflictError(f"A CMS page for route '{route}' already exists") from exc
         await self._runtime.create_page_version(
             {
                 "version_id": f"ver_{uuid.uuid4().hex[:12]}",
@@ -257,8 +269,7 @@ class CMSRuntimeService:
         if existing is None:
             raise ResourceNotFoundError(f"CMS page '{page_id}' was not found")
 
-        plan_doc = await self._plans.get_latest_plan_for_project(project_id, org_id)
-        plan = CMSPlan(**plan_doc) if plan_doc else None
+        plan = await self._runtime_plan(project_id, org_id)
 
         next_title = payload.title.strip() if payload.title else existing["title"]
         next_draft = (
@@ -280,8 +291,10 @@ class CMSRuntimeService:
                 "seo_meta": next_seo,
                 "current_version": next_version,
             },
+            expected_version=int(existing.get("current_version", 1)),
         )
-        assert updated is not None
+        if updated is None:
+            raise ConflictError("The page was changed by someone else; reload it and try again.")
         await self._runtime.create_page_version(
             {
                 "version_id": f"ver_{uuid.uuid4().hex[:12]}",
@@ -323,11 +336,15 @@ class CMSRuntimeService:
             {
                 "status": ContentPublishStatus.PUBLISHED.value,
                 "published_data": copy.deepcopy(existing["draft_data"]),
+                "published_title": existing["title"],
+                "published_seo_meta": copy.deepcopy(existing.get("seo_meta", {})),
                 "published_version": existing["current_version"],
                 "published_at": utc_now(),
             },
+            expected_version=int(existing.get("current_version", 1)),
         )
-        assert updated is not None
+        if updated is None:
+            raise ConflictError("The page was changed by someone else; reload it and try again.")
         await self._audit(
             action=AuditAction.CMS_PAGE_PUBLISHED,
             organization_id=org_id,
@@ -355,6 +372,8 @@ class CMSRuntimeService:
             {
                 "status": ContentPublishStatus.DRAFT.value,
                 "published_data": None,
+                "published_title": None,
+                "published_seo_meta": None,
                 "published_version": None,
                 "published_at": None,
             },
@@ -413,8 +432,10 @@ class CMSRuntimeService:
                 "seo_meta": copy.deepcopy(snapshot.get("seo_meta", {})),
                 "current_version": next_version,
             },
+            expected_version=int(existing.get("current_version", 1)),
         )
-        assert updated is not None
+        if updated is None:
+            raise ConflictError("The page was changed by someone else; reload it and try again.")
         await self._runtime.create_page_version(
             {
                 "version_id": f"ver_{uuid.uuid4().hex[:12]}",
@@ -450,14 +471,25 @@ class CMSRuntimeService:
         if doc is None or not doc.get("published_data"):
             raise ResourceNotFoundError(f"Published page for route '{route}' was not found")
 
+        title = doc.get("published_title")
+        seo_meta = doc.get("published_seo_meta")
+        if title is None:
+            # Published before title/SEO were snapshotted: read them from the published version.
+            snapshot = await self._runtime.get_page_version(
+                doc["page_id"], int(doc.get("published_version") or 1), project_id, organization_id
+            )
+            if snapshot is None:
+                raise ResourceNotFoundError(f"Published page for route '{route}' was not found")
+            title, seo_meta = snapshot["title"], snapshot.get("seo_meta", {})
+
         return CMSPublicPageResponse(
             page_id=doc["page_id"],
             project_id=doc["project_id"],
             route=doc["route"],
-            title=doc["title"],
+            title=title,
             page_type=doc["page_type"],
             published_data=doc["published_data"],
-            seo_meta=doc.get("seo_meta", {}),
+            seo_meta=seo_meta or {},
             published_version=int(doc.get("published_version") or 1),
             published_at=doc.get("published_at"),
         )
@@ -471,10 +503,9 @@ class CMSRuntimeService:
         data: dict[str, Any],
         slug: str | None,
     ) -> None:
-        plan_doc = await self._plans.get_latest_plan_for_project(project_id, organization_id)
-        if plan_doc is None:
+        plan = await self._runtime_plan(project_id, organization_id)
+        if plan is None:
             return
-        plan = CMSPlan(**plan_doc)
         model_spec = next(
             (m for m in plan.content_models if m.collection_name == collection_name),
             None,

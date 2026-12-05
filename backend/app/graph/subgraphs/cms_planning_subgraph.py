@@ -82,7 +82,13 @@ def build_cms_planning_subgraph(
         assert sm_doc is not None
         site_model = SiteModel(**sm_doc)
 
-        plan = await planner_service.generate_plan(site_model=site_model)
+        previous = await plan_repo.get_latest_plan_for_project(site_model.project_id, org_id)
+        plan = await planner_service.generate_plan(
+            site_model=site_model,
+            plan_version=int(previous["plan_version"]) + 1 if previous else 1,
+        )
+        # Bind the plan to this run before hashing so the stored hash matches stored content.
+        plan.thread_id = str(state["thread_id"])
         report = await validator_service.validate_full(plan, site_model, repair_iterations=0)
 
         repairs = 0
@@ -267,19 +273,15 @@ def build_cms_planning_subgraph(
         assert plan_doc is not None
         plan = CMSPlan(**plan_doc)
 
-        gen_result = await generator_service.generate_from_approved_plan(
+        urls = state.get("input_urls") or {}
+        gen_result = await generator_service.generate_and_apply(
             plan=plan,
             user_id=str(state.get("user_id") or "system"),
-        )
-
-        urls = state.get("input_urls") or {}
-        encrypted_ref = config.get("configurable", {}).get("encrypted_github_ref")
-        gh_result = await github_writer_service.apply_to_isolated_branch(
-            plan=plan,
+            github_writer=github_writer_service,
             repository_url=urls.get("frontend_repository_url"),
-            generated_files=gen_result["generated_files"],
-            encrypted_access_reference=encrypted_ref,
+            encrypted_access_reference=config.get("configurable", {}).get("encrypted_github_ref"),
         )
+        gh_result = gen_result["github"]
 
         await thread_repo.append_audit_log(
             {

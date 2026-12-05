@@ -92,6 +92,7 @@ def get_media_service(
         runtime_repo=CMSRuntimeRepository(db),
         thread_repo=ThreadRepository(db),
         settings=settings,
+        project_repo=ProjectRepository(db),
     )
 
 

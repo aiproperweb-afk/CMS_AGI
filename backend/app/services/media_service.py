@@ -6,8 +6,9 @@ from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.core.constants import AuditAction, CMSPermission
-from app.core.exceptions import ValidationError
+from app.core.exceptions import ResourceNotFoundError, ValidationError
 from app.database.repositories.cms_runtime_repository import CMSRuntimeRepository
+from app.database.repositories.project_repository import ProjectRepository
 from app.database.repositories.thread_repository import ThreadRepository
 from app.schemas.cms_plan import MediaArchitectureSpec
 from app.schemas.cms_runtime import CMSMediaCreateRequest, CMSMediaResponse
@@ -35,7 +36,9 @@ class MediaService:
         runtime_repo: CMSRuntimeRepository,
         thread_repo: ThreadRepository | None = None,
         settings: Settings | None = None,
+        project_repo: ProjectRepository | None = None,
     ) -> None:
+        self._projects = project_repo
         self._repo = runtime_repo
         self._threads = thread_repo
         self._settings = settings or get_settings()
@@ -45,19 +48,9 @@ class MediaService:
         base_url = self._settings.hostinger_cdn_base_url.strip()
         endpoint = self._settings.hostinger_cdn_api_endpoint.strip()
         api_key = self._settings.hostinger_cdn_api_key.strip()
-        configured = bool(base_url and endpoint and api_key)
+        credentials_present = bool(base_url and endpoint and api_key)
 
-        if configured:
-            return MediaArchitectureSpec(
-                provider="hostinger_cdn",
-                configured=True,
-                cdn_base_url=base_url.rstrip("/"),
-                upload_mode="hostinger_api",
-                max_file_size_bytes=self._settings.cms_media_max_bytes,
-                allowed_mime_types=sorted(ALLOWED_MIME_TYPES),
-                status_note="Hostinger CDN credentials configured for upload & asset delivery.",
-            )
-
+        # No uploader is implemented, so uploads are never reported as available.
         return MediaArchitectureSpec(
             provider="hostinger_cdn",
             configured=False,
@@ -66,8 +59,9 @@ class MediaService:
             max_file_size_bytes=self._settings.cms_media_max_bytes,
             allowed_mime_types=sorted(ALLOWED_MIME_TYPES),
             status_note=(
-                "Hostinger CDN upload endpoint/key not configured; media items are validated "
-                "and stored as metadata references only until Hostinger credentials are set."
+                "Hostinger CDN upload is not implemented; media items are validated and stored "
+                "as metadata references only."
+                + (" Hostinger credentials are set but unused." if credentials_present else "")
             ),
         )
 
@@ -80,6 +74,11 @@ class MediaService:
     ) -> CMSMediaResponse:
         """Validate MIME type, size, and source URL, then persist media metadata cleanly."""
         assert_cms_permission(user, CMSPermission.MANAGE_MEDIA)
+        # The API always supplies the project repository (see api/deps.py).
+        if self._projects is not None and (
+            await self._projects.get_by_id(project_id, user["organization_id"]) is None
+        ):
+            raise ResourceNotFoundError(f"Project '{project_id}' was not found")
 
         mime = payload.mime_type.lower().strip()
         if mime not in ALLOWED_MIME_TYPES:
@@ -100,12 +99,8 @@ class MediaService:
         if payload.source_url:
             validated_source_url = assert_safe_public_url(payload.source_url, resolve_dns=False)
 
-        spec = self.get_architecture_spec()
         media_id = f"med_{uuid.uuid4().hex[:12]}"
-        if spec.configured and spec.cdn_base_url:
-            cdn_url = f"{spec.cdn_base_url}/{project_id}/{media_id}_{safe_filename}"
-            upload_status = "ready_for_hostinger_cdn"
-        elif validated_source_url:
+        if validated_source_url:
             cdn_url = validated_source_url
             upload_status = "external_reference_hostinger_unconfigured"
         else:
